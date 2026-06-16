@@ -8,6 +8,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -32,8 +33,13 @@ const (
 	ENV_WG_PROCESS_FOREGROUND = "WG_PROCESS_FOREGROUND"
 )
 
+var argFlags *flag.FlagSet
+
 func printUsage() {
-	fmt.Printf("Usage: %s [-f/--foreground] INTERFACE-NAME\n", os.Args[0])
+	fmt.Fprintf(os.Stderr, "Usage: %s [-f|--foreground] [options] INTERFACE-NAME\n\nOptions:\n", os.Args[0])
+	if argFlags != nil {
+		argFlags.PrintDefaults()
+	}
 }
 
 func warning() {
@@ -66,30 +72,21 @@ func main() {
 	warning()
 
 	var foreground bool
-	var interfaceName string
-	if len(os.Args) < 2 || len(os.Args) > 3 {
+	var tcp tcpFlags
+	fs := flag.NewFlagSet("wireguard-go", flag.ContinueOnError)
+	argFlags = fs
+	fs.Usage = printUsage
+	fs.BoolVar(&foreground, "f", false, "run in the foreground (do not daemonize)")
+	fs.BoolVar(&foreground, "foreground", false, "run in the foreground (do not daemonize)")
+	tcp.register(fs)
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		os.Exit(ExitSetupFailed)
+	}
+	if fs.NArg() != 1 {
 		printUsage()
 		return
 	}
-
-	switch os.Args[1] {
-
-	case "-f", "--foreground":
-		foreground = true
-		if len(os.Args) != 3 {
-			printUsage()
-			return
-		}
-		interfaceName = os.Args[2]
-
-	default:
-		foreground = false
-		if len(os.Args) != 2 {
-			printUsage()
-			return
-		}
-		interfaceName = os.Args[1]
-	}
+	interfaceName := fs.Arg(0)
 
 	if !foreground {
 		foreground = os.Getenv(ENV_WG_PROCESS_FOREGROUND) == "1"
@@ -222,7 +219,17 @@ func main() {
 		return
 	}
 
-	device := device.NewDevice(tdev, conn.NewDefaultBind(), logger)
+	var bind conn.Bind = conn.NewDefaultBind()
+	if cfg, ok := tcp.config(); ok {
+		mode := "client"
+		if cfg.Mode == conn.TCPModeServer {
+			mode = "server"
+		}
+		logger.Verbosef("Carrying WireGuard over TCP (UoTLV/1), mode=%s", mode)
+		bind = conn.NewTCPBind(cfg)
+	}
+
+	device := device.NewDevice(tdev, bind, logger)
 
 	logger.Verbosef("Device started")
 
